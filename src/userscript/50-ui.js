@@ -581,11 +581,12 @@
                 const currentTrackId = State.trackInfo.id;
                 const currentTrackName = State.trackInfo.name || `Track ${currentTrackId || 'Unknown'}`;
                 const currentRaceClass = State.currentRaceClass;
-                let currentUserCar = null;
-
-                try {
-                    currentUserCar = this.parseCurrentUserCarStats();
-                } catch (e) { }
+                const isFinished = RaceInfoIntegration.isRaceFinished();
+                const raceId = RaceManager.getRaceId()
+                    || RaceInfoIntegration.readNative()?.fields.find(field => field.label === 'Race ID')?.value;
+                const userId = State.userId;
+                const leaderboardCar = isFinished ? this.readRaceLeaderboardCar(raceId, userId) : null;
+                let currentUserCar = isFinished ? null : this.parseCurrentUserCarStats();
 
                 if (!currentTrackId) errorMessages.push('Could not identify the current track.');
                 if (!currentRaceClass) errorMessages.push('Could not identify the race class from page banner.');
@@ -632,7 +633,30 @@
                 }
 
                 if (currentTrackId && currentRaceClass) {
-                    trackAnalysisContent = this.buildTrackAnalysisHTML(trackRecords, currentUserCar, currentTrackName, currentRaceClass, topCarsData);
+                    if (isFinished) {
+                        let result = raceId && histResult.status === 'fulfilled'
+                            ? histResult.value.find(race => String(race.id) === String(raceId))
+                                ?.results?.find(row => String(row.driver_id) === String(userId))
+                            : null;
+                        if (raceId && !this.getPositiveCarId(result?.car_id)) {
+                            try {
+                                const results = await APIManager.raceData.loadApiRaceResults(raceId);
+                                result = results.get(String(userId)) ?? result;
+                            } catch (e) {
+                                errorMessages.push(`Could not load the car for this race: ${e.message}`);
+                            }
+                        }
+                        let enlistedCars = [];
+                        if (this.getPositiveCarId(result?.car_id)) {
+                            try {
+                                enlistedCars = await APIManager.fetchEnlistedCars(apiKey);
+                            } catch (e) {
+                                errorMessages.push(`Could not load car tags: ${e.message}`);
+                            }
+                        }
+                        currentUserCar = this.resolveFinishedRaceCar(result, leaderboardCar, enlistedCars);
+                    }
+                    trackAnalysisContent = this.buildTrackAnalysisHTML(trackRecords, currentUserCar, currentTrackName, currentRaceClass, topCarsData, { isFinished, userId });
                 } else {
                     trackAnalysisContent = document.createDocumentFragment();
                     trackAnalysisContent.appendChild(this.createPanelMessage('info-msg', 'Track analysis requires knowing the track and race class.'));
@@ -917,33 +941,35 @@
 
             return fragment;
         },
-        buildTrackAnalysisHTML(trackRecords, currentUserCar, trackName, raceClass, topCarsData) {
+        buildTrackAnalysisHTML(trackRecords, currentUserCar, trackName, raceClass, topCarsData, { isFinished = false, userId = null } = {}) {
             const fragment = document.createDocumentFragment();
             fragment.appendChild(Utils.createElement('h3', { text: `Track Analysis: ${trackName} (Class ${raceClass || 'Unknown'})` }));
-            fragment.appendChild(Utils.createElement('h4', { className: 'track-analysis-subheading', text: 'Your Current Car' }));
+            fragment.appendChild(Utils.createElement('h4', { className: 'track-analysis-subheading', text: isFinished ? 'Your Car in This Race' : 'Your Current Car' }));
 
-            if (currentUserCar && currentUserCar.stats) {
+            if (currentUserCar) {
                 const carNameParagraph = document.createElement('p');
                 carNameParagraph.appendChild(Utils.createElement('strong', { text: currentUserCar.name }));
                 if (Number.isInteger(currentUserCar.id)) carNameParagraph.append(` · Item #${currentUserCar.id}`);
+                if (currentUserCar.tag) carNameParagraph.append(` · Tag: ${currentUserCar.tag}`);
+                else if (isFinished && currentUserCar.carId) carNameParagraph.append(` · Enlisted car #${currentUserCar.carId}`);
+                if (!isFinished && !currentUserCar.stats) {
+                    carNameParagraph.append(' — ');
+                    carNameParagraph.appendChild(Utils.createElement('i', { text: 'Stats could not be parsed.' }));
+                }
                 fragment.appendChild(carNameParagraph);
-
-                const statOrder = ['Top Speed', 'Acceleration', 'Handling', 'Braking', 'Dirt', 'Tarmac', 'Safety'];
-                const statPairs = statOrder
-                    .map(statName => currentUserCar.stats[statName] !== undefined ? { label: statName, value: currentUserCar.stats[statName] } : null)
-                    .filter(Boolean);
-                const statsParagraph = document.createElement('p');
-                statsParagraph.appendChild(this.createInlineStatPairs(statPairs, 'car-stats-inline'));
-                fragment.appendChild(statsParagraph);
-            } else if (currentUserCar) {
-                const fallbackParagraph = document.createElement('p');
-                fallbackParagraph.appendChild(Utils.createElement('strong', { text: currentUserCar.name }));
-                if (Number.isInteger(currentUserCar.id)) fallbackParagraph.append(` · Item #${currentUserCar.id}`);
-                fallbackParagraph.append(' — ');
-                fallbackParagraph.appendChild(Utils.createElement('i', { text: 'Stats could not be parsed.' }));
-                fragment.appendChild(fallbackParagraph);
+                if (currentUserCar.stats) {
+                    const statOrder = ['Top Speed', 'Acceleration', 'Handling', 'Braking', 'Dirt', 'Tarmac', 'Safety'];
+                    const statPairs = statOrder
+                        .map(statName => currentUserCar.stats[statName] !== undefined ? { label: statName, value: currentUserCar.stats[statName] } : null)
+                        .filter(Boolean);
+                    const statsParagraph = document.createElement('p');
+                    statsParagraph.appendChild(this.createInlineStatPairs(statPairs, 'car-stats-inline'));
+                    fragment.appendChild(statsParagraph);
+                }
             } else {
-                fragment.appendChild(this.createPanelMessage('info-msg', 'Could not identify your currently selected car.'));
+                fragment.appendChild(this.createPanelMessage('info-msg', isFinished
+                    ? 'Your car could not be identified for this race.'
+                    : 'Could not identify your currently selected car.'));
             }
 
             fragment.appendChild(Utils.createElement('h4', { className: 'track-analysis-subheading', text: 'Track Records (Top 5)' }));
@@ -956,7 +982,7 @@
                         { text: 'Driver' }
                     ],
                     trackRecords.slice(0, 5).map((record, index) => {
-                        const isUserCar = currentUserCar && record.car_item_id === currentUserCar.id;
+                        const isYourRecord = userId != null && String(record.driver_id) === String(userId);
                         const driverLink = Utils.createElement('a', {
                             text: `${record.driver_name} [${record.driver_id}]`,
                             attrs: {
@@ -967,11 +993,11 @@
                         });
 
                         return {
-                            className: isUserCar ? 'user-car-highlight' : '',
+                            className: isYourRecord ? 'user-car-highlight' : '',
                             cells: [
                                 { text: String(index + 1), className: 'numeric' },
                                 { text: `${record.lap_time.toFixed(2)}s`, className: 'numeric' },
-                                { text: `${record.car_item_name}${isUserCar ? ' (Your Car)' : ''}` },
+                                { text: record.car_item_name },
                                 { node: driverLink }
                             ]
                         };
@@ -988,7 +1014,6 @@
                         ],
                         topCarsData.slice(0, 5).map(carData => {
                             const baseStats = State.carBaseStatsMap?.[carData.car_item_id];
-                            const isUserCar = currentUserCar && carData.car_item_id === currentUserCar.id;
                             let statsNode;
 
                             if (baseStats) {
@@ -1004,9 +1029,8 @@
                             }
 
                             return {
-                                className: isUserCar ? 'user-car-highlight' : '',
                                 cells: [
-                                    { text: `${carData.car_item_name}${isUserCar ? ' (Your Car)' : ''}` },
+                                    { text: carData.car_item_name },
                                     { text: String(carData.count), className: 'numeric' },
                                     { node: statsNode }
                                 ]
@@ -1024,23 +1048,44 @@
 
             return fragment;
         },
+        getPositiveCarId(value) {
+            const id = Number(value);
+            return Number.isSafeInteger(id) && id > 0 ? id : null;
+        },
+        carItemIdFromImage(image) {
+            const src = image?.getAttribute('src') || image?.src || '';
+            return this.getPositiveCarId(src.match(/\/items\/(\d+)(?:\/|$)/)?.[1]);
+        },
+        readRaceLeaderboardCar(raceId, userId) {
+            if (!raceId || !userId) return null;
+            const row = [...document.querySelectorAll('#leaderBoard > li[data-id]')]
+                .find(entry => entry.dataset.id === `${raceId}-${userId}`);
+            const image = row?.querySelector('.car img');
+            if (!image) return null;
+            return { id: this.carItemIdFromImage(image), name: image.title?.trim() || image.alt?.trim() };
+        },
+        resolveFinishedRaceCar(result, leaderboardCar, enlistedCars) {
+            const carId = this.getPositiveCarId(result?.car_id);
+            const exactCar = carId === null ? null : enlistedCars.find(car => this.getPositiveCarId(car.id) === carId);
+            const id = this.getPositiveCarId(result?.car_item_id) ?? this.getPositiveCarId(exactCar?.car_item_id) ?? leaderboardCar?.id ?? null;
+            const matchingLeaderboard = !id || !leaderboardCar?.id || id === leaderboardCar.id ? leaderboardCar : null;
+            const name = [result?.car_item_name, exactCar?.car_item_name, State.carBaseStatsMap?.[id]?.car_item_name, matchingLeaderboard?.name]
+                .map(value => typeof value === 'string' ? value.trim() : '')
+                .find(value => value && !/^unknown car$/i.test(value));
+            const tag = typeof exactCar?.car_name === 'string' ? exactCar.car_name.trim() : '';
+            return name || tag || id || carId ? { name: name || 'Car model unavailable', id, carId, tag } : null;
+        },
         parseCurrentUserCarStats() {
             const carDiv = document.querySelector('div.car-selected.left');
-            if (!carDiv) return null;
+            if (carDiv?.querySelector('.title-black')?.textContent.trim().toLowerCase() !== 'current car') return null;
 
             try {
                 const nameEl = carDiv.querySelector('.model p:first-child');
                 const imgEl = carDiv.querySelector('.model .img img.torn-item, .model .img img, .model-wrap img');
-                const name = nameEl ? nameEl.textContent.trim() : 'Unknown Car';
-                let id = null;
-
-                const fallbackImg = document.querySelector('#leaderBoard li.selected .car img')
-                    || [...document.querySelectorAll('#leaderBoard li .car img')].find(img => img.title === name);
-                for (const image of [imgEl, fallbackImg]) {
-                    const src = image?.getAttribute('src') || image?.src || '';
-                    const idMatch = src.match(/\/(?:items)\/(\d+)(?:\/|$)/);
-                    if (idMatch) { id = Number(idMatch[1]); break; }
-                }
+                const name = nameEl?.textContent.trim() || imgEl?.title?.trim();
+                if (!name) return null;
+                const id = this.carItemIdFromImage(imgEl);
+                const tag = carDiv.querySelector('.model > p:nth-of-type(2)')?.textContent.trim() || '';
 
                 const stats = {};
                 const statItems = carDiv.querySelectorAll('ul.properties-wrap li');
@@ -1056,11 +1101,7 @@
                     }
                 });
 
-                if (Object.keys(stats).length === 0) {
-                    return { name, id, stats: null };
-                }
-
-                return { name, id, stats };
+                return { name, id, tag, stats: Object.keys(stats).length ? stats : null };
             } catch (e) {
                 return null;
             }
