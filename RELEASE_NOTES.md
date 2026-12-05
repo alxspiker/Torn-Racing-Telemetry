@@ -4,6 +4,8 @@
 - Show the car used in the selected finished race rather than reading the live car card.
 - Highlight only your own track records, even when other drivers use the same model.
 
+Thanks to Torn player ChilliKing for reporting the car display bugs and suggesting custom car tags in race history.
+
 ## Version 4.0.0
 
 Prepared for release; not yet published to GitHub or GreasyFork.
