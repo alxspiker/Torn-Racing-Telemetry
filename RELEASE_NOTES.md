@@ -1,4 +1,10 @@
-# Version 4.0.0
+# Version 4.0.1
+
+- Show the custom tag on the live car card and on a finished race when Torn provides an exact car match.
+- Show the car used in the selected finished race rather than reading the live car card.
+- Highlight only your own track records, even when other drivers use the same model.
+
+## Version 4.0.0
 
 Prepared for release; not yet published to GitHub or GreasyFork.
 

@@ -143,6 +143,11 @@
             const data = await this.fetchWithAuthHeader('https://api.torn.com/v2/user/racingrecords', apiKey);
             return Array.isArray(data?.racingrecords) ? data.racingrecords : [];
         },
+        async fetchEnlistedCars(apiKey) {
+            const data = await this.fetchWithAuthHeader('https://api.torn.com/v2/user/enlistedcars', apiKey);
+            if (!Array.isArray(data.enlistedcars)) throw new Error('Torn did not return an enlisted cars list.');
+            return data.enlistedcars;
+        },
         async fetchTrackRecords(apiKey, trackId, raceClass) { if (!trackId) throw new Error("Track ID required."); if (!raceClass) throw new Error("Race Class required."); const url = `https://api.torn.com/v2/racing/${trackId}/records?cat=${raceClass}`; const data = await this.fetchWithAuthHeader(url, apiKey); return data.records || []; }
     };
 

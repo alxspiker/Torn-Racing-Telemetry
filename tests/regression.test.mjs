@@ -16,7 +16,8 @@ const utils = moduleObj('30-utils.js', []);
 test('single bundle parses and release retains published identity and update URLs', () => {
     const bundle = readFileSync(resolve(root, 'tornracingtelemetry.js'), 'utf8');
     assert.ok(bundle.startsWith('// ==UserScript=='));
-    assert.match(bundle, /@version\s+4\.0\.0\s*\n/);
+    assert.match(bundle, /@version\s+4\.0\.1\s*\n/);
+    assert.match(bundle, /version: '4\.0\.1'/);
     assert.match(bundle, /@name\s+Torn Racing Telemetry\s*\n/);
     assert.match(bundle, /@namespace\s+https:\/\/www\.torn\.com\/profiles\.php\?XID=2782979\s*\n/);
     assert.ok(bundle.includes('// @downloadURL https://update.greasyfork.org/scripts/522245/Torn%20Racing%20Telemetry.user.js'));
@@ -164,7 +165,7 @@ test('ready state does not invent a first lap, racing time or estimated speed', 
 
 test('Torn page snapshot car ID is extracted from the current car image path', () => {
     const carImage={getAttribute:()=>'/images/items/85/large.png'};
-    const carDiv={querySelector:selector=>selector.startsWith('.model p')?{textContent:'Volt GT'}:selector.startsWith('.model .img')?carImage:null,querySelectorAll:()=>[
+    const carDiv={querySelector:selector=>selector==='.title-black'?{textContent:'Current car'}:selector.startsWith('.model p')?{textContent:'Volt GT'}:selector.startsWith('.model .img')?carImage:null,querySelectorAll:()=>[
         {querySelector:selector=>selector==='.title'?{textContent:'Top Speed'}:{title:'107 (50 + 57)'}}
     ]};
     const doc={querySelector:selector=>selector==='div.car-selected.left'?carDiv:null,querySelectorAll:()=>[]};
@@ -172,7 +173,77 @@ test('Torn page snapshot car ID is extracted from the current car image path', (
     const car=ui.parseCurrentUserCarStats();
     assert.equal(car.id,85);
     assert.equal(car.name,'Volt GT');
+    assert.equal(car.tag,'');
     assert.equal(car.stats['Top Speed'],107);
+});
+
+test('Current Car reads Torn’s second model paragraph as the tag and displays it beside parsed stats', () => {
+    const nodes={
+        '.title-black':{textContent:'Current car'},
+        '.model p:first-child':{textContent:'Lambrini Torobravo'},
+        '.model > p:nth-of-type(2)':{textContent:' Tarmac/Speed '},
+        '.model .img img.torn-item, .model .img img, .model-wrap img':{getAttribute:()=>'/images/items/521/large.png'}
+    };
+    const card={querySelector:s=>nodes[s]??null,querySelectorAll:()=>[
+        {querySelector:s=>s==='.title'?{textContent:'Top Speed'}:{title:'108 (50 + 58)'}}
+    ]};
+    const make=(tag,options={})=>({tag,...options,children:[],appendChild(x){this.children.push(x);},append(x){this.children.push(x);}});
+    const doc={querySelector:s=>s==='div.car-selected.left'?card:null,createDocumentFragment:()=>make('fragment'),createElement:tag=>make(tag)};
+    const ui=new Function('document','Utils',part('50-ui.js')+'\nreturn UI;')(doc,{createElement:make});
+    ui.createInlineStatPairs=pairs=>pairs;
+    ui.createPanelMessage=()=>make('p');
+    const car=ui.parseCurrentUserCarStats();
+    assert.deepEqual(car,{name:'Lambrini Torobravo',id:521,tag:'Tarmac/Speed',stats:{'Top Speed':108}});
+    const fragment=ui.buildTrackAnalysisHTML([],car,'Convict','A',[]);
+    assert.equal(fragment.children[1].text,'Your Current Car');
+    assert.ok(fragment.children[2].children.includes(' · Tag: Tarmac/Speed'));
+    assert.deepEqual(fragment.children[3].children[0],[{label:'Top Speed',value:108}]);
+});
+
+test('finished race resolves the exact tagged car, even with two copies of the same model', () => {
+    const ui=new Function('State',part('50-ui.js')+'\nreturn UI;')({carBaseStatsMap:{}});
+    const result={driver_id:23,car_id:7002,car_item_id:78,car_item_name:'Edmondo NSX'};
+    const cars=[
+        {id:7001,car_item_id:78,car_name:'Dirt'},
+        {id:'7002',car_item_id:78,car_name:'Tarmac'}
+    ];
+    const car=ui.resolveFinishedRaceCar(result,null,cars);
+    assert.deepEqual(car,{name:'Edmondo NSX',id:78,carId:7002,tag:'Tarmac'});
+    assert.equal(ui.resolveFinishedRaceCar({...result,car_id:null},null,cars).tag,'');
+    assert.equal(ui.resolveFinishedRaceCar({...result,car_id:999},null,cars).tag,'');
+});
+
+test('finished race leaderboard lookup never picks a selected opponent or another race', () => {
+    const entry=(id,title,itemId)=>({dataset:{id},querySelector:()=>({title,getAttribute:()=>`/images/items/${itemId}/large.png`})});
+    const doc={querySelectorAll:()=>[entry('10-99','Opponent',99),entry('9-23','Old car',85),entry('10-23','Edmondo NSX',78)]};
+    const ui=new Function('document','State',part('50-ui.js')+'\nreturn UI;')(doc,{carBaseStatsMap:{}});
+    const car=ui.readRaceLeaderboardCar('10',23);
+    assert.deepEqual(car,{id:78,name:'Edmondo NSX'});
+    assert.equal(ui.readRaceLeaderboardCar('10',20),null);
+    assert.equal(ui.resolveFinishedRaceCar(null, car, [{id:7001,car_item_id:78,car_name:'Dirt'}]).tag,'');
+});
+
+test('Track & Car displays the race tag and highlights only records by the user', () => {
+    const make=(tag,options={})=>({tag,...options,children:[],appendChild(x){this.children.push(x);},append(x){this.children.push(x);}});
+    const doc={createDocumentFragment:()=>make('fragment'),createElement:tag=>make(tag)};
+    const ui=new Function('document','State','Utils',part('50-ui.js')+'\nreturn UI;')(doc,{carBaseStatsMap:{}},{createElement:make});
+    const tables=[];
+    ui.createStatsTable=(_headers,rows)=>{tables.push(rows);return make('table');};
+    const record=(driver_id,driver_name)=>({driver_id,driver_name,car_item_id:78,car_item_name:'Edmondo NSX',lap_time:98});
+    const fragment=ui.buildTrackAnalysisHTML([record(99,'Opponent'),record(23,'Self')],{name:'Edmondo NSX',id:78,carId:7002,tag:'Tarmac'},'Two Islands','A',[{car_item_id:78,car_item_name:'Edmondo NSX',count:2}],{isFinished:true,userId:'23'});
+    assert.equal(fragment.children[1].text,'Your Car in This Race');
+    assert.ok(fragment.children[2].children.includes(' · Tag: Tarmac'));
+    assert.equal(tables[0][0].className,'');
+    assert.equal(tables[0][1].className,'user-car-highlight');
+    assert.equal(tables[0][0].cells[2].text,'Edmondo NSX');
+    assert.equal(tables[1][0].cells[0].text,'Edmondo NSX');
+});
+
+test('live car parser does not mistake the native Race info card for the current car', () => {
+    const ui=new Function('document',part('50-ui.js')+'\nreturn UI;')({
+        querySelector:()=>({querySelector:()=>({textContent:'Race info'})})
+    });
+    assert.equal(ui.parseCurrentUserCarStats(),null);
 });
 
 test('panel section controls activate correct content without recreating nodes', () => {
